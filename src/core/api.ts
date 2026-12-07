@@ -13,6 +13,7 @@ export type PluginWithGetEditor = object & {
 
 export type LuteLike = {
     NewNodeID?: () => string;
+    Md2BlockDOM?: (markdown: string) => string;
 };
 
 export type ProtyleLike = {

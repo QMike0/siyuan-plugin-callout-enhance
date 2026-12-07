@@ -21,7 +21,9 @@ import {
 import { toggleCalloutScrollLimit } from "./features/callout_scroll_limit";
 import { ensureCalloutTitleEditable } from "./features/title_edit";
 import { CompletionSession, handleCompletionCompositionEnd, handleCompletionCompositionStart, handleCompletionInput, handleCompletionKeydown, handleCompletionMousedown, handleSelectionChange, hideCompletionMenu } from "./features/completion_menu";
-import { CalloutTypeItem } from "./utils/callout_types";
+import { CalloutTypeItem, getCalloutPreviewTitle, isProtectedCalloutType } from "./utils/callout_types";
+import { getQuickInsertTypes, insertQuickCallout, quickInsertMenuHtml, resolveFavoriteCallout } from "./features/quick_insert";
+import { planNativeCalloutVisibility, readNativeSlashVisibility, restoreNativeCalloutVisibility, saveNativeSlashVisibility } from "./core/native_slash";
 import { CalloutEnhanceSettings, createDefaultCalloutSettings, getResolvedCalloutTypes, isDefaultAppearancePreset, normalizeCalloutSettings, prepareCalloutSettings, SETTINGS_SCHEMA_VERSION } from "./utils/settings";
 import { getCalloutHeaderHitAreas, isFoldButtonHit, type CalloutHeaderHitAreas } from "./utils/callout_header_hit";
 import { CalloutLayoutSettings, normalizeCalloutLayout } from "./utils/callout_layout_vars";
@@ -75,6 +77,8 @@ export default class CalloutEnhancePlugin extends Plugin {
     settings: CalloutEnhanceSettings = createDefaultCalloutSettings();
     resolvedCalloutTypes: CalloutTypeItem[] = getResolvedCalloutTypes(this.settings);
     private appearancePreviewLayout: CalloutLayoutSettings | null = null;
+    private settingsQueue: Promise<void> = Promise.resolve();
+    private settingsChannel: BroadcastChannel | null = null;
 
     private observer: MutationObserver | null = null;
     isComposing = false;
@@ -300,6 +304,17 @@ export default class CalloutEnhancePlugin extends Plugin {
     }
 
     async setSettings(settings: Partial<CalloutEnhanceSettings>) {
+        const pending = this.settingsQueue.then(() => this.applySettings(settings));
+        this.settingsQueue = pending.catch(() => {});
+        return pending;
+    }
+
+    private async applySettings(settings: Partial<CalloutEnhanceSettings>) {
+        const current = this.settings;
+        // Preserve changes made in the native independent settings window.
+        const saved = await this.loadData(STORAGE_NAME);
+        if (this.unloaded) return;
+        this.settings = normalizeCalloutSettings(saved || this.settings);
         this.settings = normalizeCalloutSettings({
             ...this.settings,
             ...settings,
@@ -310,12 +325,21 @@ export default class CalloutEnhancePlugin extends Plugin {
             appearancePresets: settings.appearancePresets ?? this.settings.appearancePresets,
             activeAppearancePresetId: settings.activeAppearancePresetId ?? this.settings.activeAppearancePresetId,
         });
+        try {
+            await this.persistSettings();
+        } catch (error) {
+            this.settings = current;
+            throw error;
+        }
+        if (this.unloaded) return;
         this.resolvedCalloutTypes = getResolvedCalloutTypes(this.settings);
         this.updateDynamicCalloutStyles();
         if (settings.debugLogEnabled !== undefined) {
             setDebugEnabled(!!this.settings.debugLogEnabled);
         }
-        await this.persistSettings();
+        this.refreshQuickInsertMenu();
+        if (!this.settingsWindow) await this.syncNativeSlash();
+        this.settingsChannel?.postMessage("settings-saved");
     }
 
     private async loadSettings() {
@@ -334,7 +358,104 @@ export default class CalloutEnhancePlugin extends Plugin {
     }
 
     private async persistSettings() {
-        await this.saveData(STORAGE_NAME, this.settings);
+        const response = await this.saveData(STORAGE_NAME, this.settings);
+        if (response && response.code !== 0) throw new Error("Could not save callout settings");
+    }
+
+    private refreshQuickInsertMenu() {
+        if (this.settingsWindow || isPublishService() || this.unloaded) return;
+        // Native entries stay native; only custom entries are added, never the whole menu.
+        this.protyleSlash = getQuickInsertTypes(this.settings.callouts)
+            .filter((item) => !isProtectedCalloutType(item)).map((item) => ({
+                id: `callout-${item.id}`,
+                filter: [getCalloutPreviewTitle(item), item.label, ...item.keywords, "callout", "提示块"],
+                html: quickInsertMenuHtml(item),
+                callback: (editor, node) => {
+                    const latest = this.settings.callouts.find((candidate) => candidate.id === item.id);
+                    if (!latest?.enabled || latest.showInSlash === false || this.unloaded) return;
+                    try {
+                        if (!insertQuickCallout(editor.protyle, latest, "slash", node)) showMessage(t("quickInsertFailed"));
+                    } catch { showMessage(t("quickInsertFailed")); }
+                },
+            }));
+    }
+
+    private async syncNativeSlash() {
+        const needsOverride = ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"].some((label) =>
+            !this.settings.callouts.some((item) => item.label.toUpperCase() === label &&
+                item.enabled && item.showInSlash !== false));
+        const previous = this.settings.nativeSlashState;
+        if (!needsOverride && !previous) return;
+        if (!(window as any).siyuan?.config?.appearance?.entryVisibility) {
+            if (this.settings.callouts.some((item) => isProtectedCalloutType(item) && item.showInSlash === false)) {
+                showMessage(t("quickInsertNativeUnavailable"));
+            }
+            return;
+        }
+        try {
+            const config = await readNativeSlashVisibility();
+            if (!config || this.unloaded) { if (!this.unloaded) showMessage(t("quickInsertNativeUnavailable")); return; }
+            // A completed unload may have restored the host after SDK data saving was closed.
+            if (previous && !config.profiles.some((item) => item.id === previous.profileId)) {
+                this.settings.nativeSlashState = undefined;
+            }
+            const plan = planNativeCalloutVisibility(config, this.settings.callouts, this.settings.nativeSlashState);
+            if (!plan.changed) return;
+            this.settings.nativeSlashState = plan.state;
+            await this.persistSettings(); // recovery metadata must precede the host change
+            if (this.unloaded) return;
+            await saveNativeSlashVisibility(plan.config);
+        } catch {
+            this.settings.nativeSlashState = previous;
+            await this.persistSettings().catch(() => {});
+            if (!this.unloaded) showMessage(t("quickInsertNativeUnavailable"));
+        }
+    }
+
+    private setupQuickInsert() {
+        this.refreshQuickInsertMenu();
+        if (!this.settingsWindow) this.addCommand({ langKey: "insertFavoriteCallout", hotkey: "", editorCallback: async (protyle) => {
+            if (this.unloaded || this.isComposing) return;
+            const selection = window.getSelection?.();
+            const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+            // Independent windows/frontends need not share a browser storage partition.
+            // Resolve the target from the same saved settings before executing the command.
+            try { await this.reloadQuickInsertSettings(); }
+            catch { showMessage(t("quickInsertFailed")); return; }
+            if (this.unloaded) return;
+            const target = resolveFavoriteCallout(this.settings.callouts, this.settings.favoriteCalloutId || "");
+            if (!target.item) {
+                showMessage(t(target.reason === "none" ? "quickInsertNoFavorite" : "quickInsertUnavailable"));
+                return;
+            }
+            const current = selection?.rangeCount ? selection.getRangeAt(0) : null;
+            if (!range || !current || range.startContainer !== current.startContainer ||
+                range.endContainer !== current.endContainer || range.startOffset !== current.startOffset ||
+                range.endOffset !== current.endOffset) return;
+            try { insertQuickCallout(protyle, target.item, "command"); }
+            catch { showMessage(t("quickInsertFailed")); }
+        } });
+        const reload = () => {
+            const task = this.settingsQueue.then(() => this.reloadQuickInsertSettings());
+            this.settingsQueue = task.catch(() => {});
+        };
+        window.addEventListener?.("focus", reload);
+        this.cleanupHandlers.push(() => window.removeEventListener?.("focus", reload));
+        if (typeof BroadcastChannel !== "undefined") {
+            this.settingsChannel = new BroadcastChannel(`callout-enhance:${this.name}`);
+            this.settingsChannel.onmessage = reload;
+            this.cleanupHandlers.push(() => this.settingsChannel?.close());
+        }
+    }
+
+    private async reloadQuickInsertSettings() {
+        const saved = await this.loadData(STORAGE_NAME);
+        if (this.unloaded || !saved) return;
+        this.settings = normalizeCalloutSettings(saved);
+        this.resolvedCalloutTypes = getResolvedCalloutTypes(this.settings);
+        this.updateDynamicCalloutStyles();
+        this.refreshQuickInsertMenu();
+        if (!this.settingsWindow) await this.syncNativeSlash();
     }
 
     async syncBlock(blockElement: HTMLElement, originalHtml?: string, reason: "title" | "fold" | "type" | "scroll" = "title") {
@@ -699,6 +820,9 @@ export default class CalloutEnhancePlugin extends Plugin {
         this.data = { settings: this.settings };
         (window as any).__calloutEnhancePlugin = this;
         this.openSetting = this.openSetting.bind(this);
+        if (!isPublishService()) this.setupQuickInsert();
+        if (!this.settingsWindow && !isPublishService()) await this.syncNativeSlash();
+        if (this.unloaded) return;
 
         // Marketplace README is static HTML: CSS handles both existing and future callouts.
         // Do not attach editor handlers or a body-wide MutationObserver in this window.
@@ -751,6 +875,7 @@ export default class CalloutEnhancePlugin extends Plugin {
     async onunload() {
         // A settings window may close while loadData or a scheduled paint is still pending.
         this.unloaded = true;
+        this.protyleSlash = [];
         // Invalidate pending fold continuations and remove inline clipping
         // before plugin styles/listeners are detached.
         settleAllCalloutFoldAnimations();
@@ -774,5 +899,17 @@ export default class CalloutEnhancePlugin extends Plugin {
             delete (window as any).__calloutEnhancePlugin;
         }
         delete (window as any)[STARTUP_FLAG];
+        // SDK data requests may stop resolving after disposal. Never wait for them
+        // before releasing local resources or write SDK settings during removal.
+        if (!this.settingsWindow && !isPublishService() && this.settings.nativeSlashState) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 1200);
+            try {
+                const native = await readNativeSlashVisibility(controller.signal);
+                if (native) await saveNativeSlashVisibility(
+                    restoreNativeCalloutVisibility(native, this.settings.nativeSlashState), controller.signal);
+            } catch { warnLog("[Quick insert] Native menu recovery is retained for next load"); }
+            finally { clearTimeout(timer); }
+        }
     }
 }

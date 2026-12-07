@@ -14,7 +14,7 @@ function nodeToElement(node: Node | null | undefined): HTMLElement | null {
 
 export function resolveCalloutMenuHost(source?: Node | HTMLElement | null): HTMLElement {
     if (typeof document === "undefined") {
-        return document.body;
+        throw new Error("Callout menus require a document");
     }
 
     const candidates: Array<Node | HTMLElement | null | undefined> = [

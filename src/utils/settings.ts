@@ -9,6 +9,7 @@ import {
     normalizePastLabels,
 } from "./callout_types";
 import { CalloutLayoutSettings, normalizeCalloutLayout } from "./callout_layout_vars";
+import type { NativeSlashState } from "../core/native_slash";
 import {
     migrateCalloutSettings,
     SETTINGS_SCHEMA_VERSION,
@@ -35,6 +36,10 @@ export type CalloutEnhanceSettings = {
     appearancePresets?: CalloutAppearancePreset[];
     activeAppearancePresetId?: string;
     debugLogEnabled?: boolean;
+    /** Stable type ID; keep an unavailable target so the command can explain it. */
+    favoriteCalloutId?: string;
+    /** Recovery metadata for the five native slash entries; no note content. */
+    nativeSlashState?: NativeSlashState;
 };
 
 export const DEFAULT_APPEARANCE_PRESET_ID = "default";
@@ -110,6 +115,7 @@ function normalizeType(
         color,
         order: Number.isFinite(Number(source.order)) ? Number(source.order) : index,
         enabled: source.enabled !== false,
+        showInSlash: source.showInSlash !== false,
     };
     if (isProtectedCalloutType(draft)) {
         draft.pastLabels = [];
@@ -157,6 +163,7 @@ export function createDefaultCalloutSettings(): CalloutEnhanceSettings {
         activeAppearancePresetId: DEFAULT_APPEARANCE_PRESET_ID,
         calloutTombstone: [],
         debugLogEnabled: false,
+        favoriteCalloutId: "",
     };
 }
 
@@ -222,6 +229,8 @@ function normalizeCalloutSettingsCore(raw?: Partial<CalloutEnhanceSettings> | nu
             return preset;
         }),
         activeAppearancePresetId,
+        favoriteCalloutId: typeof raw?.favoriteCalloutId === "string" ? raw.favoriteCalloutId : "",
+        nativeSlashState: raw?.nativeSlashState,
         debugLogEnabled: typeof raw?.debugLogEnabled === "boolean"
             ? raw.debugLogEnabled
             : defaults.debugLogEnabled,
