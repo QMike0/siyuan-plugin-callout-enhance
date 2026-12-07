@@ -26,7 +26,7 @@ const customSettings = {
     layout: { "--callout-shell-padding-left": "21px" },
 };
 
-function createHost({ settingsWindow = false, publish = false, saved = customSettings, load } = {}) {
+function createHost({ settingsWindow = false, publish = false, saved = customSettings, load, save } = {}) {
     const nodes = new Map();
     const timers = new Map();
     const frames = new Map();
@@ -81,8 +81,9 @@ function createHost({ settingsWindow = false, publish = false, saved = customSet
     class Plugin {
         constructor() { this.i18n = {}; this.data = {}; this.eventBus = eventBus; }
         addIcons() {}
+        addCommand(command) { (this.commands ||= []).push(command); }
         loadData() { return load ? load() : Promise.resolve(saved); }
-        async saveData(name, data) { writes.push({ name, data }); }
+        async saveData(name, data) { writes.push({ name, data }); if (save) await save(name, data); }
     }
     class MutationObserver {
         constructor(callback) { this.callback = callback; this.connected = false; observers.push(this); }
@@ -120,7 +121,7 @@ function createHost({ settingsWindow = false, publish = false, saved = customSet
 test("manifest opts in without raising the existing minimum version", () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "plugin.json"), "utf8"));
     assert.equal(manifest.settingsWindow, true);
-    assert.equal(manifest.minAppVersion, "3.8.2");
+    assert.equal(manifest.minAppVersion, "3.8.7");
 });
 
 test("native settings apply custom appearance without editor handlers or a body observer", async () => {
@@ -230,4 +231,37 @@ test("main and settings instances keep independent styles and cleanup", async ()
     assert.equal(main.window[startupFlag], true);
     assert.ok(main.editorListenerCount() > 1);
     await main.plugin.onunload();
+});
+
+
+test("unload releases resources without waiting for a pending settings save", async () => {
+    let finishSave;
+    const h = createHost({ settingsWindow: true, save: () => new Promise((resolve) => { finishSave = resolve; }) });
+    await h.plugin.onload();
+    const saving = h.plugin.setSettings({ favoriteCalloutId: "custom" });
+    for (let i = 0; i < 5 && !finishSave; i++) await Promise.resolve();
+    assert.equal(typeof finishSave, "function");
+    await h.plugin.onunload();
+    assert.equal(h.nodes.size + h.timers.size + h.frames.size + h.busListenerCount(), 0);
+    finishSave();
+    await saving;
+    assert.equal(h.nodes.size + h.timers.size + h.frames.size + h.busListenerCount(), 0);
+    assert.equal(h.window[startupFlag], undefined);
+});
+
+test("one stable favorite command has no default hotkey and reads current saved settings", async () => {
+    let saved = customSettings;
+    let reads = 0;
+    const h = createHost({ load: () => { reads++; return Promise.resolve(saved); } });
+    await h.plugin.onload();
+    assert.equal(h.plugin.commands.length, 1);
+    const command = h.plugin.commands[0];
+    assert.equal(command.langKey, "insertFavoriteCallout");
+    assert.equal(command.hotkey, "");
+    saved = { ...customSettings, favoriteCalloutId: "custom" };
+    const before = reads;
+    await command.editorCallback({}); // no selection: resolves target but never inserts
+    assert.ok(reads > before);
+    assert.equal(h.plugin.settings.favoriteCalloutId, "custom");
+    await h.plugin.onunload();
 });

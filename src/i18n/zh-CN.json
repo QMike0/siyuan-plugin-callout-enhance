@@ -221,5 +221,17 @@
   "migrateClosingProgress": "正在关闭笔记本 ${current}/${total}…",
   "migrateSaving": "正在保存设置…",
   "migrateDone": "清理完成",
-  "migrateTimeoutReason": "笔记本索引超时，部分块可能被跳过"
+  "migrateTimeoutReason": "笔记本索引超时，部分块可能被跳过",
+  "quickInsertShowInSlash": "在斜杠菜单中显示",
+  "quickInsertFavorite": "常用提示块",
+  "quickInsertFavoriteNone": "未选择",
+  "quickInsertFavoriteMissing": "常用提示块已删除，请重新选择。",
+  "quickInsertFavoriteDisabled": "常用提示块已禁用，请重新启用或选择其他类型。",
+  "quickInsertShortcutHint": "前往思源「设置 → 快捷键」，为「插入常用提示块」绑定快捷键；默认未绑定。",
+  "insertFavoriteCallout": "插入常用提示块",
+  "quickInsertNoFavorite": "尚未选择常用提示块，请在 Callout 类型设置中选择。",
+  "quickInsertUnavailable": "常用提示块已删除或禁用，请在 Callout 类型设置中重新选择或启用。",
+  "quickInsertFailed": "未能确认提示块已插入，请检查当前文档后再试。",
+  "quickInsertNativeUnavailable": "当前思源未提供原生提示块入口的可见性接口。自定义入口可用；原有五种入口请在思源原生入口设置中调整。",
+  "quickInsertSaveFailed": "未能确认设置已保存，请重新打开设置核对后再修改。"
 }

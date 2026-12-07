@@ -8,6 +8,16 @@
 >
 > Note that after this plugin is disabled, callouts of custom types will become "custom styles" without an ICON. This is expected behavior (SiYuan Note reserves a "custom styles" entry for callout blocks, intended for plugins/scripts to use for custom types[*](https://ld246.com/article/1788232064131)). Apart from this, there will be no residual custom styles.
 
+## Quick insertion
+
+In **Callout types**, enable **Show in slash menu** for the types you want. Type `/` in an editable document and search by the existing title, Label or keywords; press Enter or click to create a native callout. Other SiYuan slash commands remain available. The five built-in types use their original entries without duplicates and can also be hidden.
+
+Choose a **Favorite callout**, then bind **Insert favorite callout** in SiYuan **Settings → Keymap**. No type or hotkey is selected by default. Changing or renaming the target does not require rebinding; a deleted or disabled target produces a message instead of inserting another type.
+
+The shortcut inserts below the current paragraph without replacing selected text, reuses an empty paragraph, and focuses the callout body. It uses native undo, redo and persistence. Read-only documents, non-editor focus and database/table rich-text cells are excluded.
+
+Saved settings update the current window; other windows reload on focus, and the shortcut reads the saved favorite on each invocation. Built-in entry visibility uses SiYuan's entry-visibility configuration, creating a **Callout Enhance** profile when necessary. Disabling the plugin restores only its unchanged five overrides, preserving later user changes and unrelated entries. Hosts without this API show a limitation message and retain their other slash commands.
+
 ## Key Features
 
 > For more details, please refer to [this document](https://github.com/QMike0/siyuan-plugin-callout-enhance/tree/main/assets/TESTITEM_zh_CN.md).

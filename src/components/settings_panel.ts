@@ -551,6 +551,7 @@ type EditDialogSettingsContext = {
     getTombstone: () => string[];
     setTombstone: (next: string[]) => void;
     countCalloutsForTypeItem?: SettingsEditorPluginLike["countCalloutsForTypeItem"];
+    isLocked?: () => boolean;
 };
 
 type EditDialogOptions = {
@@ -560,7 +561,7 @@ type EditDialogOptions = {
     settingsContext?: EditDialogSettingsContext;
 };
 
-function openEditDialog(item: DraftItem, onSave: (next: DraftItem) => void, options: EditDialogOptions = {}) {
+function openEditDialog(item: DraftItem, onSave: (next: DraftItem) => Promise<boolean>, options: EditDialogOptions = {}) {
     let committed = false;
     const dialogTitle = options.isNew || !item.label.trim()
         ? t("newCalloutType")
@@ -734,23 +735,37 @@ function openEditDialog(item: DraftItem, onSave: (next: DraftItem) => void, opti
         calloutTombstone: tombstone,
     });
 
-    const commitSave = (tombstone?: string[]) => {
-        if (tombstone !== undefined) {
-            options.settingsContext?.setTombstone(tombstone);
+    let saving = false;
+    const commitSave = async (tombstone?: string[]) => {
+        if (saving || options.settingsContext?.isLocked?.()) return;
+        saving = true;
+        confirm.disabled = true;
+        cancel.disabled = true;
+        try {
+            if (tombstone !== undefined) {
+                options.settingsContext?.setTombstone(tombstone);
+            }
+            const saved = await onSave(finalizeCalloutTypeSave(
+                item,
+                {
+                    keywords: readKeywordsInput(keywordsInput),
+                    icon: iconValueInput.value,
+                    color: colorInput.value,
+                },
+                savedLabelForCommit(),
+                labelLocked,
+            ));
+            if (!saved) return;
+            committed = true;
+            dialog.destroy();
+            showMessage(t("settingsSaved"));
+        } catch {
+            showMessage(t("quickInsertSaveFailed"));
+        } finally {
+            saving = false;
+            confirm.disabled = false;
+            cancel.disabled = false;
         }
-        committed = true;
-        onSave(finalizeCalloutTypeSave(
-            item,
-            {
-                keywords: readKeywordsInput(keywordsInput),
-                icon: iconValueInput.value,
-                color: colorInput.value,
-            },
-            savedLabelForCommit(),
-            labelLocked,
-        ));
-        dialog.destroy();
-        showMessage(t("settingsSaved"));
     };
 
     const savedLabelForCommit = () => (labelLocked ? item.label : labelInput.value);
@@ -778,12 +793,13 @@ function openEditDialog(item: DraftItem, onSave: (next: DraftItem) => void, opti
             width: dialogWidth("440px"),
             onConfirm: () => {
                 const currentTombstone = options.settingsContext?.getTombstone() ?? [];
-                commitSave(reclaimTombstoneLabel(currentTombstone, reclaimedLabel));
+                void commitSave(reclaimTombstoneLabel(currentTombstone, reclaimedLabel));
             },
         });
     };
 
     confirm.addEventListener("click", () => {
+        if (saving || options.settingsContext?.isLocked?.()) return;
         const savedLabel = savedLabelForCommit();
         if (!labelLocked) {
             applyCrossFieldFill(labelInput, keywordsInput);
@@ -812,7 +828,7 @@ function openEditDialog(item: DraftItem, onSave: (next: DraftItem) => void, opti
             }
         }
         labelField.clearError();
-        commitSave();
+        void commitSave();
     });
 
     footer.append(confirm, cancel);
@@ -1027,12 +1043,16 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
     let draft: DraftItem[] = initialTypesState.callouts;
     let tombstoneDraft = initialTypesState.calloutTombstone;
     let cleanupRunning = false;
+    let favoriteCalloutIdDraft = persistedSettings.favoriteCalloutId || "";
+    let calloutSavePending = false;
+    let pendingCalloutSave: Promise<void> | null = null;
     const editDialogSettingsContext: EditDialogSettingsContext = {
         getTombstone: () => tombstoneDraft,
         setTombstone: (next) => {
             tombstoneDraft = next;
         },
         countCalloutsForTypeItem: plugin.countCalloutsForTypeItem,
+        isLocked: () => cleanupRunning || calloutSavePending,
     };
     let selectedIndex = 0;
     let mode: DetailView = "layout";
@@ -1301,22 +1321,43 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
         plugin.clearAppearancePreview();
     };
 
-    const persistCalloutsOnly = async () => {
-        if (cleanupRunning) return;
-        const normalized = normalizeCalloutTypesSlice(
-            { callouts: draft, calloutTombstone: tombstoneDraft },
-            {
-                schemaVersion: plugin.settings.schemaVersion,
-                layout: layoutDraft,
-                appearancePresets: appearancePresetsDraft,
-                activeAppearancePresetId,
-            },
-        );
-        tombstoneDraft = normalized.calloutTombstone;
-        await plugin.setSettings({
-            callouts: normalized.callouts,
-            calloutTombstone: normalized.calloutTombstone,
-        });
+    const persistCalloutsOnly = async (): Promise<boolean> => {
+        if (cleanupRunning || calloutSavePending) return false;
+        calloutSavePending = true;
+        if (mode === "list") renderList(true);
+        try {
+            const normalized = normalizeCalloutTypesSlice(
+                { callouts: draft, calloutTombstone: tombstoneDraft },
+                {
+                    ...plugin.settings,
+                    layout: layoutDraft,
+                    appearancePresets: appearancePresetsDraft,
+                    activeAppearancePresetId,
+                },
+            );
+            const next = normalizeCalloutSettings({
+                ...plugin.settings,
+                ...normalized,
+                favoriteCalloutId: favoriteCalloutIdDraft,
+            });
+            pendingCalloutSave = plugin.setSettings({
+                callouts: next.callouts,
+                calloutTombstone: next.calloutTombstone,
+                favoriteCalloutId: next.favoriteCalloutId,
+            });
+            await pendingCalloutSave;
+            draft = next.callouts;
+            tombstoneDraft = next.calloutTombstone || [];
+            favoriteCalloutIdDraft = next.favoriteCalloutId || "";
+            return true;
+        } catch {
+            showMessage(t("quickInsertSaveFailed"));
+            return false;
+        } finally {
+            pendingCalloutSave = null;
+            calloutSavePending = false;
+            if (mode === "list") renderList(true);
+        }
     };
 
     const getItemKey = getCalloutTypeKey;
@@ -1493,7 +1534,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
     };
 
     const moveItem = (from: number, to: number) => {
-        if (cleanupRunning) return;
+        if (cleanupRunning || calloutSavePending) return;
         const next = reorderCalloutTypes(draft, from, to);
         if (!next) return;
         draft = next;
@@ -1503,7 +1544,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
     };
 
     const moveItemDuringDrag = (from: number, to: number) => {
-        if (cleanupRunning) return;
+        if (cleanupRunning || calloutSavePending) return;
         const next = reorderCalloutTypes(draft, from, to);
         if (!next) return;
         const selectedKey = getItemKey(draft[selectedIndex]);
@@ -1565,8 +1606,68 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
         }
     };
 
+    const renderQuickInsertSettings = () => {
+        detail.querySelector(".callout-enhance-quick-insert")?.remove();
+        const group = document.createElement("div");
+        group.className = "callout-enhance-quick-insert b3-label";
+        group.style.cssText = "flex:none;display:flex;flex-direction:column;gap:8px;padding:16px;";
+        const label = document.createElement("label");
+        label.className = "b3-label__text";
+        const select = document.createElement("select");
+        select.className = "b3-select fn__block";
+        select.style.cssText = "width:100%;max-width:100%;";
+        // Nesting associates the label without an ID shared by other settings windows.
+        const caption = document.createElement("span");
+        caption.textContent = t("quickInsertFavorite");
+        caption.style.cssText = "display:block;margin-bottom:8px;";
+        label.append(caption, select);
+        select.setAttribute("aria-label", t("quickInsertFavorite"));
+        select.append(new Option(t("quickInsertFavoriteNone"), ""));
+        const current = draft.find((item) => item.id === favoriteCalloutIdDraft);
+        const unavailable = favoriteCalloutIdDraft && (!current || !current.enabled);
+        if (unavailable) {
+            const option = new Option(
+                current ? getCalloutPreviewTitle(current) : t("quickInsertFavoriteMissing"),
+                favoriteCalloutIdDraft,
+            );
+            option.disabled = true;
+            select.append(option);
+        }
+        for (const item of draft) {
+            if (!item.enabled || !item.id || !item.label.trim()) continue;
+            select.append(new Option(getCalloutPreviewTitle(item), item.id));
+        }
+        select.value = favoriteCalloutIdDraft;
+        lockCalloutTypeControl(select, cleanupRunning || calloutSavePending);
+        select.addEventListener("change", async () => {
+            if (cleanupRunning || calloutSavePending) return;
+            const nextId = select.value;
+            if (nextId && !draft.some((item) => item.id === nextId && item.enabled)) return;
+            const previous = favoriteCalloutIdDraft;
+            favoriteCalloutIdDraft = nextId;
+            if (!await persistCalloutsOnly()) {
+                favoriteCalloutIdDraft = previous;
+                if (mode === "list") renderList(true);
+            }
+            detail.querySelector<HTMLSelectElement>(".callout-enhance-quick-insert select")?.focus();
+        });
+        group.append(label);
+        if (unavailable) {
+            const warning = document.createElement("div");
+            warning.className = "b3-form__desc";
+            warning.setAttribute("role", "status");
+            warning.textContent = t(current ? "quickInsertFavoriteDisabled" : "quickInsertFavoriteMissing");
+            group.append(warning);
+        }
+        const hint = document.createElement("div");
+        hint.className = "b3-form__desc";
+        hint.textContent = t("quickInsertShortcutHint");
+        group.append(hint);
+        detail.append(group);
+    };
+
     const renderList = (itemsOnly = false) => {
-        const typesEditLocked = cleanupRunning;
+        const typesEditLocked = cleanupRunning || calloutSavePending;
         if (!itemsOnly) {
             captureListScrollTop();
             detail.innerHTML = "";
@@ -1583,12 +1684,12 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             searchInput.readOnly = typesEditLocked;
             lockCalloutTypeControl(searchInput, typesEditLocked);
             searchInput.addEventListener("input", () => {
-                if (typesEditLocked) return;
+                if (cleanupRunning || calloutSavePending) return;
                 listSearchQuery = searchInput.value;
                 renderList(true);
             });
 
-            if (typesEditLocked) {
+            if (cleanupRunning) {
                 const lockHint = document.createElement("div");
                 lockHint.className = "b3-form__desc callout-enhance-list-cleanup-lock-hint";
                 lockHint.textContent = t("cleanupTypesLockedHint");
@@ -1598,7 +1699,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             const addBtn = createIconButton(t("addCalloutType"), ICON_ADD);
             lockCalloutTypeControl(addBtn, typesEditLocked);
             addBtn.addEventListener("click", () => {
-                if (cleanupRunning) return;
+                if (cleanupRunning || calloutSavePending) return;
                 const created = createCalloutTypeDraft(draft, {
                     color: getNewCalloutDefaultColor(),
                 });
@@ -1610,7 +1711,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
                     if (updated) draft = updated;
                     scrollListToBottomOnRender = true;
                     renderList(true);
-                    void persistCalloutsOnly();
+                    return persistCalloutsOnly();
                 }, {
                     isNew: true,
                     existingCallouts: draft,
@@ -1631,7 +1732,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             listBody.className = `callout-enhance-list-body${typesEditLocked ? " callout-enhance-list-body--cleanup-locked" : ""}`;
             applyEditorFontContext(listBody);
             listBody.addEventListener("dragover", (e) => {
-                if (cleanupRunning || draggingIndex < 0) return;
+                if (cleanupRunning || calloutSavePending || draggingIndex < 0) return;
                 e.preventDefault();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
                 updateDragAutoScroll(e.clientY);
@@ -1644,6 +1745,10 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
 
         listBody.classList.toggle("callout-enhance-list-body--cleanup-locked", typesEditLocked);
         const topBar = detail.querySelector(".callout-enhance-list-topbar");
+        topBar?.querySelectorAll<HTMLElement>("input, button").forEach((control) => {
+            lockCalloutTypeControl(control, typesEditLocked);
+            if (control instanceof HTMLInputElement) control.readOnly = typesEditLocked;
+        });
         topBar?.classList.toggle("callout-enhance-list-topbar--cleanup-locked", typesEditLocked);
 
         const savedListScrollTop = itemsOnly ? listBody.scrollTop : calloutListScrollTop;
@@ -1687,7 +1792,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             enabled.addEventListener("click", (e) => e.stopPropagation());
             lockCalloutTypeControl(enabled, typesEditLocked);
             enabled.addEventListener("change", () => {
-                if (cleanupRunning) return;
+                if (cleanupRunning || calloutSavePending) return;
                 const next = setCalloutTypeEnabled(draft, index, enabled.checked);
                 if (next) draft = next;
                 selectedIndex = index;
@@ -1698,14 +1803,14 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             lockCalloutTypeControl(editBtn, typesEditLocked);
             editBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
-                if (cleanupRunning) return;
+                if (cleanupRunning || calloutSavePending) return;
                 captureListScrollTop();
                 openEditDialog(draft[index], (next) => {
                     const updated = updateCalloutTypeAtIndex(draft, index, { ...next, order: index });
                     if (updated) draft = updated;
                     selectedIndex = index;
                     renderList(true);
-                    void persistCalloutsOnly();
+                    return persistCalloutsOnly();
                 }, {
                     existingCallouts: draft,
                     settingsContext: editDialogSettingsContext,
@@ -1723,7 +1828,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             }
             deleteBtn.addEventListener("click", (e) => {
                 e.stopPropagation();
-                if (cleanupRunning || protectedType) return;
+                if (cleanupRunning || calloutSavePending || protectedType) return;
                 void confirmDeleteCalloutType(
                     item,
                     plugin,
@@ -1748,15 +1853,46 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             editDeleteGroup.style.gap = "var(--callout-enhance-setting-edit-delete-gap)";
             editDeleteGroup.append(editBtn, deleteBtn);
 
+            const slashLabel = document.createElement("label");
+            slashLabel.className = "b3-label fn__flex";
+            slashLabel.style.cssText = "gap:8px;align-items:center;min-height:44px;padding:0;cursor:pointer;";
+            const slash = createCheckInput(item.showInSlash !== false);
+            slash.className = "b3-switch fn__flex-shrink";
+            slash.setAttribute("aria-label", t("quickInsertShowInSlash") + ": " + getCalloutPreviewTitle(item));
+            lockCalloutTypeControl(slash, typesEditLocked);
+            const slashText = document.createElement("span");
+            slashText.className = "b3-label__text";
+            slashText.textContent = t("quickInsertShowInSlash");
+            slashLabel.append(slashText, slash);
+            slashLabel.addEventListener("click", (event) => event.stopPropagation());
+            slash.addEventListener("change", async () => {
+                if (cleanupRunning || calloutSavePending) return;
+                const previous = item.showInSlash;
+                const updated = updateCalloutTypeAtIndex(draft, index, { ...item, showInSlash: slash.checked });
+                if (!updated) return;
+                draft = updated;
+                if (!await persistCalloutsOnly()) {
+                    const currentIndex = draft.findIndex((entry) => entry.id === item.id);
+                    if (currentIndex >= 0) draft[currentIndex] = { ...draft[currentIndex], showInSlash: previous };
+                    if (mode === "list") renderList(true);
+                }
+                detail.querySelector<HTMLInputElement>(
+                    '[data-key="' + CSS.escape(getItemKey(item)) + '"] .b3-switch',
+                )?.focus();
+            });
+            const previewColumn = document.createElement("div");
+            previewColumn.className = "fn__flex-1";
+            previewColumn.style.minWidth = "0";
+            previewColumn.append(preview, slashLabel);
             actions.append(editDeleteGroup, enabled);
-            row.append(preview, actions);
+            row.append(previewColumn, actions);
 
             if (getItemKey(item) === draggingKey) {
                 row.classList.add("callout-enhance-setting-item--dragging");
             }
 
             row.addEventListener("dragstart", (e) => {
-                if (cleanupRunning || searchActive) {
+                if (cleanupRunning || calloutSavePending || searchActive) {
                     e.preventDefault();
                     return;
                 }
@@ -1813,6 +1949,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             empty.textContent = t("noMatchingCalloutTypes");
             listBody.appendChild(empty);
         }
+        renderQuickInsertSettings();
         applyListScrollAfterRender(listBody, savedListScrollTop);
     };
 
@@ -1897,6 +2034,11 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             return;
         }
 
+        // Finish the current settings write before cleanup acquires the type lock.
+        if (pendingCalloutSave) {
+            try { await pendingCalloutSave; } catch { return; }
+            if (cleanupRunning) return;
+        }
         cleanupRunning = true;
         render();
 
@@ -1913,6 +2055,7 @@ async function openSettingsDialogAsync(plugin: SettingsEditorPluginLike) {
             const synced = calloutTypesStateFromSettings(plugin.settings);
             draft = synced.callouts;
             tombstoneDraft = synced.calloutTombstone;
+            favoriteCalloutIdDraft = normalizeCalloutSettings(plugin.settings).favoriteCalloutId || "";
         };
 
         const handleProgressFinishedClose = (result: CleanupResult) => {

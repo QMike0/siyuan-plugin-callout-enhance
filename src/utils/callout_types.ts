@@ -12,6 +12,8 @@ export type CalloutTypeItem = {
     color: string;
     order: number;
     enabled: boolean;
+    /** Missing in older settings means visible in the native slash menu. */
+    showInSlash?: boolean;
 };
 
 /** Case-insensitive key for label / past label / tombstone occupancy. */

@@ -127,7 +127,7 @@ export function applyCalloutLabelConfirm(
     };
 }
 
-export type FinalizeCalloutTypeSavePatch = Partial<Pick<CalloutTypeItem, "keywords" | "icon" | "color">>;
+export type FinalizeCalloutTypeSavePatch = Partial<Pick<CalloutTypeItem, "keywords" | "icon" | "color" | "showInSlash">>;
 
 export function finalizeCalloutTypeSave(
     item: CalloutTypeItem,
@@ -141,6 +141,7 @@ export function finalizeCalloutTypeSave(
         keywords: patch.keywords ?? withLabel.keywords,
         icon: patch.icon ?? withLabel.icon,
         color: patch.color ?? withLabel.color,
+        showInSlash: patch.showInSlash ?? withLabel.showInSlash ?? true,
     };
 }
 

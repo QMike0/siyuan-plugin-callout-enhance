@@ -1,3 +1,12 @@
+## Unreleased
+
+- 🇨🇳 支持从思源原生斜杠菜单搜索并插入自定义提示块；类型可选择显示，其他原生命令保留。
+- 🇨🇳 新增「插入常用提示块」命令，复用思源快捷键设置，默认不绑定；保留原文、选区及原生撤销重做。
+- 🇨🇳 兼容旧类型配置，常用目标按稳定 ID 保存；处理多窗口设置读取及停用时原生入口恢复。
+- 🇺🇸 Add native slash entries for custom callouts with per-type visibility, preserving other commands.
+- 🇺🇸 Add one configurable favorite-callout command with no default hotkey, native insertion and undo/redo.
+- 🇺🇸 Keep old type settings and stable target IDs; reload saved settings across windows and restore owned native visibility overrides on unload.
+
 ## v0.3.7 2026-11-11
 
 - 🇨🇳 修复本插件无法接管独立设置窗口中的集市 README 的 callout 外观的问题

@@ -220,5 +220,17 @@
   "migrateClosingProgress": "Closing notebooks (${current}/${total})…",
   "migrateSaving": "Saving settings…",
   "migrateDone": "Cleanup finished",
-  "migrateTimeoutReason": "Notebook indexing timed out, some blocks may be skipped"
+  "migrateTimeoutReason": "Notebook indexing timed out, some blocks may be skipped",
+  "quickInsertShowInSlash": "Show in slash menu",
+  "quickInsertFavorite": "Favorite callout",
+  "quickInsertFavoriteNone": "None",
+  "quickInsertFavoriteMissing": "The favorite callout has been deleted. Choose another type.",
+  "quickInsertFavoriteDisabled": "The favorite callout is disabled. Enable it or choose another type.",
+  "quickInsertShortcutHint": "In SiYuan Settings → Keymap, bind a shortcut to “Insert favorite callout”. No shortcut is assigned by default.",
+  "insertFavoriteCallout": "Insert favorite callout",
+  "quickInsertNoFavorite": "No favorite callout is selected. Choose one in Callout types settings.",
+  "quickInsertUnavailable": "The favorite callout has been deleted or disabled. Choose another type or enable it in Callout types settings.",
+  "quickInsertFailed": "The callout insertion could not be confirmed. Check the current document before trying again.",
+  "quickInsertNativeUnavailable": "This SiYuan version does not expose a visibility API for native callout entries. Custom entries are available; adjust the original five entries in SiYuan’s native entry settings.",
+  "quickInsertSaveFailed": "Settings could not be confirmed as saved. Reopen settings and check their values before making further changes."
 }
